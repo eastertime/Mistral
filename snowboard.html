@@ -1,0 +1,566 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>Snowboard — 3D</title>
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    height: 100%;
+    overflow: hidden;
+    touch-action: none;
+    overscroll-behavior: none;
+    -webkit-user-select: none;
+    user-select: none;
+    background: linear-gradient(#79c2f2 0%, #cfe9fb 45%, #f2f9ff 70%, #ffffff 100%);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  }
+  canvas { display: block; touch-action: none; }
+
+  #hud {
+    position: fixed;
+    top: calc(env(safe-area-inset-top, 0px) + 12px);
+    left: 0;
+    right: 0;
+    text-align: center;
+    color: #fff;
+    pointer-events: none;
+    text-shadow: 0 2px 6px rgba(20, 50, 90, 0.45);
+    z-index: 5;
+  }
+  #score {
+    display: block;
+    font-size: clamp(28px, 9vw, 44px);
+    font-weight: 800;
+    letter-spacing: 1px;
+    line-height: 1;
+  }
+  #best {
+    display: block;
+    margin-top: 4px;
+    font-size: clamp(11px, 3.2vw, 14px);
+    font-weight: 700;
+    letter-spacing: 2px;
+    opacity: 0.85;
+  }
+
+  #overlay {
+    position: fixed;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(15, 35, 65, 0.28);
+    backdrop-filter: blur(3px);
+    -webkit-backdrop-filter: blur(3px);
+    z-index: 10;
+  }
+  #overlay.hidden { display: none; }
+  #panel {
+    text-align: center;
+    color: #fff;
+    padding: 0 24px;
+    text-shadow: 0 2px 10px rgba(10, 30, 60, 0.55);
+  }
+  #panel h1 {
+    margin: 0;
+    font-size: clamp(34px, 11vw, 56px);
+    font-weight: 900;
+    letter-spacing: 4px;
+  }
+  #panel .sub {
+    margin: 10px 0 0;
+    font-size: clamp(14px, 4vw, 18px);
+    font-weight: 600;
+    opacity: 0.95;
+  }
+  #panel .tap {
+    margin: 26px 0 0;
+    font-size: clamp(15px, 4.5vw, 20px);
+    font-weight: 800;
+    letter-spacing: 3px;
+    animation: pulse 1.2s ease-in-out infinite;
+  }
+  @keyframes pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.35; }
+  }
+</style>
+</head>
+<body>
+
+<div id="hud">
+  <span id="score">0 m</span>
+  <span id="best"></span>
+</div>
+
+<div id="overlay">
+  <div id="panel">
+    <h1 id="title">SNOWBOARD</h1>
+    <p class="sub" id="msg">Touch the <b>left</b> or <b>right</b> side of the screen to carve that way. Dodge the trees and rocks!</p>
+    <p class="tap" id="tap">TAP TO START</p>
+  </div>
+</div>
+
+<script type="importmap">
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js" } }
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const rand = (a, b) => a + Math.random() * (b - a);
+
+const HALF = 16;
+const SPAWN_Z = -175;
+const KILL_Z = 20;
+
+let mode = 'menu';
+let elapsed = 0;
+let dist = 0;
+let speed = 0;
+let crashT = 0;
+let best = 0;
+try { best = parseInt(localStorage.getItem('sb_best') || '0', 10) || 0; } catch (e) {}
+
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.domElement.style.touchAction = 'none';
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.fog = new THREE.Fog(0xe8f4fd, 28, 130);
+
+const camera = new THREE.PerspectiveCamera(62, innerWidth / innerHeight, 0.1, 400);
+camera.position.set(0, 7.5, 10.5);
+camera.lookAt(0, 0, -18);
+
+scene.add(new THREE.HemisphereLight(0xffffff, 0x9db8d6, 1.15));
+const sun = new THREE.DirectionalLight(0xfff1d6, 1.3);
+sun.position.set(8, 14, 4);
+scene.add(sun);
+
+const ground = new THREE.Mesh(
+  new THREE.PlaneGeometry(140, 340),
+  new THREE.MeshLambertMaterial({ color: 0xf6fbff })
+);
+ground.rotation.x = -Math.PI / 2;
+ground.position.z = -130;
+scene.add(ground);
+
+const bankMat = new THREE.MeshLambertMaterial({ color: 0xe9f1f9 });
+for (const s of [-1, 1]) {
+  const bank = new THREE.Mesh(new THREE.BoxGeometry(3, 1.5, 340), bankMat);
+  bank.position.set(s * (HALF + 2.4), 0.3, -120);
+  scene.add(bank);
+}
+
+const mountainMat = new THREE.MeshLambertMaterial({ color: 0xdce9f6, flatShading: true });
+for (let i = 0; i < 7; i++) {
+  const h = rand(32, 58);
+  const m = new THREE.Mesh(new THREE.ConeGeometry(rand(14, 26), h, 5), mountainMat);
+  m.position.set(rand(-75, 75), h / 2 - 6, rand(-145, -115));
+  m.rotation.y = rand(0, Math.PI);
+  scene.add(m);
+}
+
+const rider = new THREE.Group();
+{
+  const board = new THREE.Mesh(
+    new THREE.BoxGeometry(0.34, 0.09, 1.7),
+    new THREE.MeshLambertMaterial({ color: 0x14b8a6 })
+  );
+  board.position.y = 0.09;
+  rider.add(board);
+
+  const bootMat = new THREE.MeshLambertMaterial({ color: 0x1f2937 });
+  const bootGeo = new THREE.BoxGeometry(0.3, 0.16, 0.42);
+  const b1 = new THREE.Mesh(bootGeo, bootMat);
+  b1.position.set(0, 0.21, 0.45);
+  const b2 = new THREE.Mesh(bootGeo, bootMat);
+  b2.position.set(0, 0.21, -0.4);
+  rider.add(b1, b2);
+
+  const legMat = new THREE.MeshLambertMaterial({ color: 0x2b3a67 });
+  const legGeo = new THREE.BoxGeometry(0.16, 0.5, 0.2);
+  const l1 = new THREE.Mesh(legGeo, legMat);
+  l1.position.set(0, 0.52, 0.42);
+  const l2 = new THREE.Mesh(legGeo, legMat);
+  l2.position.set(0, 0.52, -0.38);
+  rider.add(l1, l2);
+
+  const body = new THREE.Mesh(
+    new THREE.BoxGeometry(0.52, 0.66, 0.34),
+    new THREE.MeshLambertMaterial({ color: 0xe94f37 })
+  );
+  body.position.y = 1.08;
+  rider.add(body);
+
+  const armGeo = new THREE.BoxGeometry(0.13, 0.5, 0.14);
+  const armMat = new THREE.MeshLambertMaterial({ color: 0xe94f37 });
+  const a1 = new THREE.Mesh(armGeo, armMat);
+  a1.position.set(0.34, 1.14, 0);
+  a1.rotation.z = 0.6;
+  const a2 = new THREE.Mesh(armGeo, armMat);
+  a2.position.set(-0.34, 1.14, 0);
+  a2.rotation.z = -0.6;
+  rider.add(a1, a2);
+
+  const head = new THREE.Mesh(
+    new THREE.SphereGeometry(0.19, 12, 10),
+    new THREE.MeshLambertMaterial({ color: 0xffd9b3 })
+  );
+  head.position.y = 1.58;
+  rider.add(head);
+
+  const beanie = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.2, 0.21, 0.16, 12),
+    new THREE.MeshLambertMaterial({ color: 0xffd166 })
+  );
+  beanie.position.y = 1.7;
+  rider.add(beanie);
+}
+scene.add(rider);
+
+const shadow = new THREE.Mesh(
+  new THREE.CircleGeometry(0.75, 20),
+  new THREE.MeshBasicMaterial({ color: 0x33557a, transparent: true, opacity: 0.16, depthWrite: false })
+);
+shadow.rotation.x = -Math.PI / 2;
+shadow.position.y = 0.02;
+scene.add(shadow);
+
+const trunkGeo = new THREE.CylinderGeometry(0.16, 0.24, 1, 7);
+const trunkMat = new THREE.MeshLambertMaterial({ color: 0x7a5230 });
+const leafMatA = new THREE.MeshLambertMaterial({ color: 0x2f7d4f, flatShading: true });
+const leafMatB = new THREE.MeshLambertMaterial({ color: 0x3b9663, flatShading: true });
+const coneGeoA = new THREE.ConeGeometry(1.1, 2.1, 7);
+const coneGeoB = new THREE.ConeGeometry(0.8, 1.6, 7);
+const rockGeo = new THREE.IcosahedronGeometry(1, 0);
+const rockMat = new THREE.MeshLambertMaterial({ color: 0x9fb2c8, flatShading: true });
+
+const obstacles = [];
+
+function makeTree() {
+  const g = new THREE.Group();
+  const trunk = new THREE.Mesh(trunkGeo, trunkMat);
+  trunk.position.y = 0.5;
+  const c1 = new THREE.Mesh(coneGeoA, Math.random() < 0.5 ? leafMatA : leafMatB);
+  c1.position.y = 1.9;
+  const c2 = new THREE.Mesh(coneGeoB, c1.material);
+  c2.position.y = 3.1;
+  g.add(trunk, c1, c2);
+  const s = rand(0.8, 1.7);
+  g.scale.setScalar(s);
+  g.userData.r = 1.05 * s;
+  return g;
+}
+
+function makeRock() {
+  const m = new THREE.Mesh(rockGeo, rockMat);
+  const s = rand(0.5, 1.15);
+  m.scale.setScalar(s);
+  m.position.y = 0.55 * s;
+  m.rotation.set(rand(0, 3), rand(0, 3), rand(0, 3));
+  const g = new THREE.Group();
+  g.add(m);
+  g.userData.r = 0.95 * s;
+  return g;
+}
+
+function placeRandom(o, z) {
+  let nx = rand(-HALF + 2, HALF - 2);
+  for (let t = 0; t < 12; t++) {
+    nx = rand(-HALF + 2, HALF - 2);
+    let ok = true;
+    for (const other of obstacles) {
+      if (other === o) continue;
+      if (Math.abs(other.position.z - z) < 9 && Math.abs(other.position.x - nx) < 5) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) break;
+  }
+  o.position.x = nx;
+  o.position.z = z;
+}
+
+for (let i = 0; i < 24; i++) {
+  const t = makeTree();
+  obstacles.push(t);
+  scene.add(t);
+}
+for (let i = 0; i < 10; i++) {
+  const r = makeRock();
+  obstacles.push(r);
+  scene.add(r);
+}
+for (const o of obstacles) placeRandom(o, rand(SPAWN_Z, -25));
+
+function recycleObstacle(o) {
+  if (o.userData.respawnCooldown > 0) {
+    o.userData.respawnCooldown--;
+    o.position.z = SPAWN_Z - rand(0, 10);
+    return;
+  }
+  placeRandom(o, SPAWN_Z - rand(0, 14));
+}
+
+const SNOW_COUNT = 320;
+const snowPos = new Float32Array(SNOW_COUNT * 3);
+const snowSpeed = new Float32Array(SNOW_COUNT);
+for (let i = 0; i < SNOW_COUNT; i++) {
+  snowPos[i * 3] = rand(-34, 34);
+  snowPos[i * 3 + 1] = rand(0, 24);
+  snowPos[i * 3 + 2] = rand(-95, 12);
+  snowSpeed[i] = rand(1.2, 3.2);
+}
+const snowGeo = new THREE.BufferGeometry();
+snowGeo.setAttribute('position', new THREE.BufferAttribute(snowPos, 3));
+const snowPoints = new THREE.Points(
+  snowGeo,
+  new THREE.PointsMaterial({ color: 0xffffff, size: 0.22, transparent: true, opacity: 0.9, depthWrite: false })
+);
+scene.add(snowPoints);
+
+const SPRAY_COUNT = 90;
+const sprayPos = new Float32Array(SPRAY_COUNT * 3);
+const sprayVel = new Float32Array(SPRAY_COUNT * 3);
+const sprayLife = new Float32Array(SPRAY_COUNT);
+for (let i = 0; i < SPRAY_COUNT; i++) sprayPos[i * 3 + 1] = -10;
+const sprayGeo = new THREE.BufferGeometry();
+sprayGeo.setAttribute('position', new THREE.BufferAttribute(sprayPos, 3));
+const spray = new THREE.Points(
+  sprayGeo,
+  new THREE.PointsMaterial({ color: 0xffffff, size: 0.24, transparent: true, opacity: 0.85, depthWrite: false })
+);
+scene.add(spray);
+let sprayIdx = 0;
+let sprayAcc = 0;
+
+function emitSpray(n) {
+  for (let k = 0; k < n; k++) {
+    const i = sprayIdx++ % SPRAY_COUNT;
+    sprayPos[i * 3] = player.x + rand(-0.18, 0.18);
+    sprayPos[i * 3 + 1] = 0.12;
+    sprayPos[i * 3 + 2] = rand(0.5, 0.9);
+    sprayVel[i * 3] = rand(-1.2, 1.2) - player.vx * 0.35;
+    sprayVel[i * 3 + 1] = rand(1.6, 3.4);
+    sprayVel[i * 3 + 2] = rand(2, 5) + speed * 0.55;
+    sprayLife[i] = rand(0.3, 0.6);
+  }
+}
+
+const player = { x: 0, vx: 0 };
+const keys = { l: false, r: false };
+const pointers = new Map();
+let touchSteer = 0;
+
+const scoreEl = document.getElementById('score');
+const bestEl = document.getElementById('best');
+const overlayEl = document.getElementById('overlay');
+const titleEl = document.getElementById('title');
+const msgEl = document.getElementById('msg');
+const tapEl = document.getElementById('tap');
+
+function updateBestHud() {
+  bestEl.textContent = best > 0 ? 'BEST ' + best + ' m' : '';
+}
+
+function start() {
+  mode = 'play';
+  elapsed = 0;
+  dist = 0;
+  speed = 22;
+  crashT = 0;
+  player.x = 0;
+  player.vx = 0;
+  rider.rotation.set(0, 0, 0);
+  rider.position.set(0, 0, 0);
+  for (const o of obstacles) {
+    o.userData.respawnCooldown = 0;
+    placeRandom(o, rand(SPAWN_Z, -30));
+  }
+  overlayEl.classList.add('hidden');
+  updateBestHud();
+}
+
+function crash() {
+  mode = 'over';
+  crashT = 0;
+  const meters = Math.floor(dist);
+  if (meters > best) {
+    best = meters;
+    try { localStorage.setItem('sb_best', String(best)); } catch (e) {}
+  }
+  updateBestHud();
+  if (navigator.vibrate) navigator.vibrate(180);
+  setTimeout(() => {
+    if (mode !== 'over') return;
+    titleEl.textContent = 'WIPEOUT!';
+    msgEl.innerHTML = 'You rode <b>' + meters + ' m</b>' + (best > 0 ? ' &middot; Best <b>' + best + ' m</b>' : '');
+    tapEl.textContent = 'TAP TO TRY AGAIN';
+    overlayEl.classList.remove('hidden');
+  }, 900);
+}
+
+addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  if (mode === 'menu') start();
+  else if (mode === 'over' && crashT > 1) start();
+  pointers.set(e.pointerId, e.clientX < innerWidth / 2 ? -1 : 1);
+  let s = 0;
+  for (const side of pointers.values()) s += side;
+  touchSteer = Math.sign(s);
+}, { passive: false });
+
+function pointerEnd(e) {
+  pointers.delete(e.pointerId);
+  let s = 0;
+  for (const side of pointers.values()) s += side;
+  touchSteer = Math.sign(s);
+}
+addEventListener('pointerup', pointerEnd);
+addEventListener('pointercancel', pointerEnd);
+
+addEventListener('keydown', (e) => {
+  if (e.key === 'ArrowLeft' || e.key === 'a') keys.l = true;
+  if (e.key === 'ArrowRight' || e.key === 'd') keys.r = true;
+  if ((e.key === ' ' || e.key === 'Enter') && mode !== 'play') start();
+});
+addEventListener('keyup', (e) => {
+  if (e.key === 'ArrowLeft' || e.key === 'a') keys.l = false;
+  if (e.key === 'ArrowRight' || e.key === 'd') keys.r = false;
+});
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+function moveWorld(dz) {
+  for (const o of obstacles) {
+    o.position.z += dz;
+    if (o.position.z > KILL_Z) recycleObstacle(o);
+  }
+}
+
+function updateSnow(dt) {
+  for (let i = 0; i < SNOW_COUNT; i++) {
+    snowPos[i * 3 + 1] -= snowSpeed[i] * dt;
+    snowPos[i * 3 + 2] += (2 + speed * 0.35) * dt;
+    if (snowPos[i * 3 + 1] < 0) snowPos[i * 3 + 1] += 24;
+    if (snowPos[i * 3 + 2] > 13) {
+      snowPos[i * 3] = rand(-34, 34);
+      snowPos[i * 3 + 1] = rand(8, 24);
+      snowPos[i * 3 + 2] -= 105;
+    }
+  }
+  snowGeo.attributes.position.needsUpdate = true;
+}
+
+function updateSpray(dt) {
+  for (let i = 0; i < SPRAY_COUNT; i++) {
+    if (sprayLife[i] <= 0) continue;
+    sprayLife[i] -= dt;
+    if (sprayLife[i] <= 0) {
+      sprayPos[i * 3 + 1] = -10;
+      continue;
+    }
+    sprayPos[i * 3] += sprayVel[i * 3] * dt;
+    sprayPos[i * 3 + 1] += sprayVel[i * 3 + 1] * dt;
+    sprayPos[i * 3 + 2] += sprayVel[i * 3 + 2] * dt;
+    sprayVel[i * 3 + 1] -= 9 * dt;
+  }
+  sprayGeo.attributes.position.needsUpdate = true;
+}
+
+function updatePlay(dt) {
+  elapsed += dt;
+  speed = 20 + Math.min(20, elapsed * 0.4);
+
+  const steer = clamp(touchSteer + (keys.r ? 1 : 0) - (keys.l ? 1 : 0), -1, 1);
+  const targetVx = steer * 13;
+  player.vx += (targetVx - player.vx) * Math.min(1, dt * 7);
+  player.x += player.vx * dt;
+  if (player.x > HALF) { player.x = HALF; player.vx = Math.min(player.vx, 0); }
+  if (player.x < -HALF) { player.x = -HALF; player.vx = Math.max(player.vx, 0); }
+
+  dist += speed * dt;
+  moveWorld(speed * dt);
+
+  rider.position.x = player.x;
+  rider.rotation.z = -player.vx * 0.045;
+  rider.rotation.y = -player.vx * 0.028;
+
+  shadow.position.x = player.x;
+
+  camera.position.x += (player.x * 0.4 - camera.position.x) * Math.min(1, dt * 4);
+  camera.lookAt(player.x * 0.55, 0, -18);
+
+  sprayAcc += dt * (Math.abs(player.vx) > 3 ? 110 : 30);
+  while (sprayAcc > 1) {
+    sprayAcc -= 1;
+    emitSpray(1);
+  }
+
+  for (const o of obstacles) {
+    const r = o.userData.r;
+    if (Math.abs(o.position.z) < r + 0.9 && Math.abs(o.position.x - player.x) < r + 0.55) {
+      crash();
+      break;
+    }
+  }
+
+  const m = Math.floor(dist);
+  if (scoreEl.textContent !== m + ' m') scoreEl.textContent = m + ' m';
+}
+
+function updateOver(dt) {
+  crashT += dt;
+  speed = Math.max(0, speed - speed * 3 * dt);
+  moveWorld(speed * dt);
+  rider.rotation.x = -clamp(crashT * 2.4, 0, 1.45);
+  rider.position.y = Math.sin(clamp(crashT * 3, 0, Math.PI)) * 0.9;
+  rider.position.x += player.vx * dt * Math.max(0, 1 - crashT);
+  shadow.position.x = rider.position.x;
+}
+
+const clock = new THREE.Clock();
+let menuT = 0;
+
+function tick() {
+  requestAnimationFrame(tick);
+  const dt = Math.min(clock.getDelta(), 0.05);
+
+  if (mode === 'play') {
+    updatePlay(dt);
+  } else if (mode === 'over') {
+    updateOver(dt);
+  } else {
+    menuT += dt;
+    speed = 7;
+    moveWorld(speed * dt);
+    rider.position.x = Math.sin(menuT * 0.7) * 2.5;
+    rider.rotation.z = Math.cos(menuT * 0.7) * 0.12;
+    shadow.position.x = rider.position.x;
+    camera.position.x += (rider.position.x * 0.3 - camera.position.x) * Math.min(1, dt * 2);
+    camera.lookAt(rider.position.x * 0.5, 0, -18);
+  }
+
+  updateSnow(dt);
+  updateSpray(dt);
+  renderer.render(scene, camera);
+}
+
+updateBestHud();
+tick();
+</script>
+</body>
+</html>
